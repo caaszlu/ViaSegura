@@ -63,6 +63,41 @@ interface NominatimResult {
   };
 }
 
+const timePeriods = [
+  { value: 'all', label: 'Todos os horários' },
+  { value: 'dawn', label: 'Madrugada (00h–06h)' },
+  { value: 'morning', label: 'Manhã (06h–12h)' },
+  { value: 'afternoon', label: 'Tarde (12h–18h)' },
+  { value: 'night', label: 'Noite (18h–00h)' },
+] as const;
+
+type TimePeriod = typeof timePeriods[number]['value'];
+
+const hourFormatter = new Intl.DateTimeFormat('pt-BR', {
+  timeZone: 'America/Fortaleza',
+  hour: '2-digit',
+  hourCycle: 'h23',
+});
+
+const getTimePeriod = (date: string): TimePeriod => {
+  const hour = Number(hourFormatter.format(new Date(date)));
+
+  if (hour < 6) return 'dawn';
+  if (hour < 12) return 'morning';
+  if (hour < 18) return 'afternoon';
+
+  return 'night';
+};
+
+const normalizeNeighborhood = (value: string): string => {
+  return value
+    .trim()
+    .replace(/\s+/g, ' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+};
+
 const Map = () => {
   const { user, isGuest } = useAuth();
   const haptic = useHaptic();
@@ -72,6 +107,13 @@ const Map = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearching, setIsSearching] = useState(false);
   const [showStats, setShowStats] = useState(false);
+  const [selectedPeriod, setSelectedPeriod] =
+  useState<TimePeriod>('all');
+  const [selectedNeighborhood, setSelectedNeighborhood] =
+  useState('');
+
+const [showAdvancedFilters, setShowAdvancedFilters] =
+  useState(false);
   
   // Pull-to-refresh state
   const [pullDistance, setPullDistance] = useState(0);
@@ -95,7 +137,7 @@ const Map = () => {
 
   const { data, error } = await supabase
     .from('occurrences')
-    .select('id, type, description, latitude, longitude, created_at, expires_at')
+    .select('id, type, description, latitude, longitude, neighborhood, created_at, expires_at')
     .gt('expires_at', new Date().toISOString());
 
   if (!error && data) {
@@ -130,23 +172,55 @@ useEffect(() => {
 
   fetchOccurrences();
 
-  const channel = supabase
-    .channel('occurrences-changes')
-    .on(
-      'postgres_changes',
-      {
-        event: '*',
-        schema: 'public',
-        table: 'occurrences',
-      },
-      () => {
-        fetchOccurrences();
-      }
-    )
-    .subscribe();
+      let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+      let disposed = false;
 
-  return () => {
-    supabase.removeChannel(channel);
+      const scheduleRefresh = () => {
+        if (disposed || refreshTimer !== null) return;
+
+        refreshTimer = setTimeout(async () => {
+          try {
+            if (!disposed) {
+              await fetchOccurrences();
+            }
+          } finally {
+            refreshTimer = null;
+          }
+        }, 1000);
+      };
+
+      const channel = supabase
+        .channel('viasegura-occurrences', {
+          config: {
+            private: false,
+          },
+        })
+        .on(
+          'broadcast',
+          { event: 'occurrences_changed' },
+          scheduleRefresh
+        )
+        .subscribe((status) => {
+          if (status === 'SUBSCRIBED') {
+            scheduleRefresh();
+          }
+        });
+
+        const expirationTimer = setInterval(
+    scheduleRefresh,
+    15000
+  );
+
+      return () => {
+        disposed = true;
+
+  if (refreshTimer !== null) {
+    clearTimeout(refreshTimer);
+  }
+
+  clearInterval(expirationTimer);
+
+  void supabase.removeChannel(channel);
 
     if (mapRef.current) {
       mapRef.current.remove();
@@ -164,7 +238,63 @@ useEffect(() => {
     );
   };
 
-  const filteredOccurrences = occurrences.filter(o => filteredTypes.includes(o.type));
+  const neighborhoods = new globalThis.Map<string, string>();
+
+occurrences.forEach((occurrence) => {
+  const name = occurrence.neighborhood?.trim();
+
+  if (name) {
+    const key = normalizeNeighborhood(name);
+
+    if (!neighborhoods.has(key)) {
+      neighborhoods.set(key, name);
+    }
+  }
+});
+
+const neighborhoodOptions = Array.from(
+  neighborhoods.entries()
+).sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'));
+
+const filteredOccurrences = occurrences.filter((occurrence) => {
+  const matchesType =
+    filteredTypes.includes(occurrence.type);
+
+  const matchesPeriod =
+    selectedPeriod === 'all' ||
+    getTimePeriod(occurrence.created_at) === selectedPeriod;
+
+  const neighborhood = normalizeNeighborhood(
+    occurrence.neighborhood || ''
+  );
+
+  const matchesNeighborhood =
+    selectedNeighborhood === '' ||
+    (
+      selectedNeighborhood === '__unknown__'
+        ? !neighborhood
+        : neighborhood === selectedNeighborhood
+    );
+
+  return (
+    matchesType &&
+    matchesPeriod &&
+    matchesNeighborhood
+  );
+});
+
+const clearFilters = () => {
+  setFilteredTypes([
+    'accident',
+    'infrastructure',
+    'traffic',
+    'other'
+  ]);
+
+  setSelectedPeriod('all');
+  setSelectedNeighborhood('');
+  haptic.light();
+};
 
   const handleSearch = async () => {
     if (!searchQuery.trim() || !mapRef.current) return;
@@ -370,7 +500,9 @@ useEffect(() => {
     return {
       total: filteredOccurrences.length,
       byType: filteredTypes.reduce((acc, type) => {
-        acc[type] = occurrences.filter(o => o.type === type).length;
+        acc[type] = filteredOccurrences.filter(
+            o => o.type === type
+          ).length;
         return acc;
       }, {} as Record<OccurrenceType, number>)
     };
@@ -437,7 +569,12 @@ useEffect(() => {
               <div class="w-3 h-3 rounded-full" style="background-color: ${occurrenceColors[occurrence.type]}"></div>
               <h3 class="font-semibold text-base">${occurrenceLabels[occurrence.type]}</h3>
             </div>
-            ${occurrence.description ? `<p class="text-sm text-muted-foreground leading-relaxed">${escapeHtml(occurrence.description)}</p>` : ''}
+            ${occurrence.description ? `<p class="text-sm text-muted-foreground leading-relaxed">${escapeHtml(occurrence.description)}</p>` : ''}${occurrence.neighborhood ? `
+                  <p class="text-sm mt-2">
+                    <strong>Bairro:</strong>
+                    ${escapeHtml(occurrence.neighborhood)}
+                  </p>
+                ` : ''}
             <div class="flex items-center gap-1 text-xs text-muted-foreground pt-2 border-t">
               <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
               <span>${new Date(occurrence.created_at).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
@@ -573,6 +710,137 @@ useEffect(() => {
               </button>
             ))}
           </div>
+
+                        {/* Filtro por horário */}
+              <div className="bg-card/98 backdrop-blur-xl rounded-xl border border-border/50 shadow-lg p-2">
+                
+              </div>
+
+              {/* Filtros avançados */}
+<div className="bg-card rounded-2xl border-2 border-border/50 shadow-xl p-3">
+
+  <button
+    type="button"
+    onClick={() => {
+      haptic.light();
+      setShowAdvancedFilters(!showAdvancedFilters);
+    }}
+    aria-expanded={showAdvancedFilters}
+    className="w-full min-h-[44px] flex items-center justify-between text-sm font-semibold"
+  >
+    <span>
+      Filtros avançados
+
+      {(selectedNeighborhood || selectedPeriod !== 'all') && (
+        <span className="text-primary ml-2">
+          • Ativos
+        </span>
+      )}
+    </span>
+
+    <span>
+      {showAdvancedFilters ? '−' : '+'}
+    </span>
+  </button>
+
+  {showAdvancedFilters && (
+    <div className="space-y-3 pt-2">
+
+      <div className="grid grid-cols-2 gap-2">
+
+        {/* Filtro por bairro */}
+        <div className="space-y-1 min-w-0">
+
+          <label
+            htmlFor="neighborhood-filter"
+            className="text-xs font-medium"
+          >
+            Bairro
+          </label>
+
+          <select
+            id="neighborhood-filter"
+            value={selectedNeighborhood}
+            onChange={(e) => {
+              haptic.light();
+              setSelectedNeighborhood(e.target.value);
+            }}
+            className="w-full min-h-[44px] rounded-lg border border-border bg-background text-foreground px-2 text-sm"
+          >
+            <option value="">
+              Todos os bairros
+            </option>
+
+            <option value="__unknown__">
+              Não informado
+            </option>
+
+            {selectedNeighborhood &&
+              selectedNeighborhood !== '__unknown__' &&
+              !neighborhoods.has(selectedNeighborhood) && (
+                <option value={selectedNeighborhood}>
+                  Sem registros ativos
+                </option>
+              )}
+
+            {neighborhoodOptions.map(([key, name]) => (
+              <option key={key} value={key}>
+                {name}
+              </option>
+            ))}
+
+          </select>
+
+        </div>
+
+        {/* Filtro por horário */}
+        <div className="space-y-1 min-w-0">
+
+          <label
+            htmlFor="period-filter"
+            className="text-xs font-medium"
+          >
+            Horário do registro
+          </label>
+
+          <select
+            id="period-filter"
+            value={selectedPeriod}
+            onChange={(e) => {
+              haptic.light();
+              setSelectedPeriod(
+                e.target.value as TimePeriod
+              );
+            }}
+            className="w-full min-h-[44px] rounded-lg border border-border bg-background text-foreground px-2 text-sm"
+          >
+            {timePeriods.map((period) => (
+              <option
+                key={period.value}
+                value={period.value}
+              >
+                {period.label}
+              </option>
+            ))}
+          </select>
+
+        </div>
+
+      </div>
+
+      <Button
+        type="button"
+        variant="outline"
+        onClick={clearFilters}
+        className="w-full rounded-xl"
+      >
+        Limpar filtros
+      </Button>
+
+    </div>
+  )}
+
+</div>
 
           {/* Stats Card */}
           <button

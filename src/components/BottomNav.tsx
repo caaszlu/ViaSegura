@@ -1,4 +1,4 @@
-import { Map, AlertCircle, User, Settings, Phone } from 'lucide-react';
+import { Map, AlertCircle, User, Settings, Phone, BarChart3 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@/contexts/auth-context';
 import { useHaptic } from '@/hooks/use-haptic';
@@ -12,6 +12,7 @@ export const BottomNav = () => {
   
   const navItems = [
     { to: '/map', icon: Map, label: 'Mapa' },
+    { to: '/dashboard', icon: BarChart3, label: 'Dados' },
     { to: '/report', icon: AlertCircle, label: 'Alertar', requiresAuth: true },
     { to: '/profile', icon: User, label: 'Perfil', requiresAuth: true },
     { to: '/settings', icon: Settings, label: 'Config', requiresAuth: true },

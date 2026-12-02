@@ -16,6 +16,7 @@ const Report = lazy(() => import("./pages/Report"));
 const Profile = lazy(() => import("./pages/Profile"));
 const Settings = lazy(() => import("./pages/Settings"));
 const Contacts = lazy(() => import("./pages/Contacts"));
+const Dashboard = lazy(() => import("./pages/Dashboard"));
 const NotFound = lazy(() => import("./pages/NotFound"));
 
 const queryClient = new QueryClient();
@@ -72,6 +73,15 @@ const App = () => {
                   path="/contacts"
                   element={<ProtectedRoute><Contacts /></ProtectedRoute>}
                 />
+
+                <Route
+                      path="/dashboard"
+                      element={
+                        <ProtectedRoute allowGuest>
+                          <Dashboard />
+                        </ProtectedRoute>
+                      }
+                    />
 
                 <Route path="*" element={<NotFound />} />
               </Routes>

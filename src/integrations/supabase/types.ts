@@ -48,6 +48,7 @@ export type Database = {
           longitude: number
           type: Database["public"]["Enums"]["occurrence_type"]
           user_id: string | null
+          neighborhood: string | null
         }
         Insert: {
           created_at?: string | null
@@ -58,6 +59,7 @@ export type Database = {
           longitude: number
           type: Database["public"]["Enums"]["occurrence_type"]
           user_id?: string | null
+          neighborhood?: string | null
         }
         Update: {
           created_at?: string | null
@@ -68,6 +70,7 @@ export type Database = {
           longitude?: number
           type?: Database["public"]["Enums"]["occurrence_type"]
           user_id?: string | null
+          neighborhood?: string | null
         }
         Relationships: []
       }

@@ -17,6 +17,7 @@ export interface Occurrence {
   description: string | null;
   latitude: number;
   longitude: number;
+  neighborhood: string | null;
   created_at: string;
   expires_at: string;
 }
